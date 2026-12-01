@@ -1,0 +1,33 @@
+name: verify-fips-5984
+# Fork-only verification for kvcache-ai/Mooncake#5984 (not part of the PR).
+on:
+  push:
+    branches: [verify/fips-5984]
+jobs:
+  build:
+    uses: ./.github/workflows/_build-wheel.yaml
+    with:
+      variant: non-cuda
+      architecture: x86_64
+      python-versions: '["3.12"]'
+      artifact-prefix: fips-verify
+      version-override: 0.0.0.dev0
+  test-fixed:
+    needs: [build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/download-artifact@v4
+        with: { name: fips-verify-py312, path: dist }
+      - name: Fixed wheel under OPENSSL_FORCE_FIPS_MODE
+        run: |
+          sudo apt-get update -y && sudo apt-get install -y libcurl4 libibverbs1 libnuma1 librdmacm1
+          python -m pip install --quiet dist/*.whl
+          site=$(python -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')
+          ls "$site"/*.libs | grep -i crypto
+          python -c 'import mooncake.store; print("plain import OK")'
+          for m in 0 1; do
+            OPENSSL_FORCE_FIPS_MODE=$m python -c 'import mooncake.store; print("import OK")'
+            echo "fixed wheel, OPENSSL_FORCE_FIPS_MODE=$m -> exit 0"
+          done
