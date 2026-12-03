@@ -1,0 +1,46 @@
+name: verify-oplog-6012
+# Fork-only verification for kvcache-ai/Mooncake#6012 (not part of the PR).
+on:
+  push:
+    branches: [verify/oplog-6012]
+jobs:
+  ha-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [fixed, first-commit-only, main]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, submodules: recursive }
+      # HEAD = this workflow, HEAD~1 = review update, HEAD~2 = first fix commit, HEAD~3 = base.
+      - name: Use the first fix commit's source
+        if: matrix.variant == 'first-commit-only'
+        run: git checkout HEAD~2 -- mooncake-store/src/master_service.cpp && git diff --stat HEAD
+      - name: Use the base's source
+        if: matrix.variant == 'main'
+        run: git checkout HEAD~3 -- mooncake-store/src/master_service.cpp && git diff --stat HEAD
+      - name: Free disk space
+        uses: ./.github/actions/free-disk-space
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build lld
+          sudo bash dependencies.sh -y
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DWITH_STORE=ON -DUSE_CUDA=OFF -DBUILD_UNIT_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
+      - name: Build master_service_ha_test
+        run: ninja -C build master_service_ha_test
+      - name: The two new tests
+        run: |
+          set +e
+          build/mooncake-store/tests/master_service_ha_test --gtest_filter='*KeepsDeadAllocatorReplicaOutOfPutEnd*' 2>&1 | grep -v '^I[0-9]' | head -120
+          echo "new-tests exit=${PIPESTATUS[0]}"
+      - name: Whole HA test binary
+        if: matrix.variant == 'fixed'
+        run: |
+          set +e
+          build/mooncake-store/tests/master_service_ha_test 2>&1 | grep -E "^\[  (PASSED|FAILED)|tests ran|FAILED TEST" | tail -30
+          echo "all-ha exit=${PIPESTATUS[0]}"
