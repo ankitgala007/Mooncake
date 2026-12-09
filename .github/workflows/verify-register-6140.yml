@@ -1,0 +1,53 @@
+name: verify-register-6140
+# Fork-only verification for kvcache-ai/Mooncake#6143 review (not part of the PR).
+on:
+  push:
+    branches: [verify/register-6140]
+jobs:
+  conductor-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [fixed, previous]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, submodules: recursive }
+      # HEAD = this workflow, HEAD~1 = review follow-up, HEAD~2 = first fix. "previous"
+      # runs the new tests on the first fix's source.
+      - name: Use the first fix's source
+        if: matrix.variant == 'previous'
+        run: |
+          git checkout HEAD~2 -- mooncake-conductor/include mooncake-conductor/src
+          sed -i 's/table.BindLayout(Context(), Profile(), Layout(), &created)/table.BindLayout(Context(), Profile(), Layout())/; s/^    EXPECT_TRUE(created);$//; s/^    EXPECT_FALSE(created);$//; s/^    bool created = false;$//; s/^    created = false;$//' mooncake-conductor/tests/special_kv_test.cpp
+          git diff --stat HEAD
+      - name: Free disk space
+        uses: ./.github/actions/free-disk-space
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build lld
+          sudo bash dependencies.sh -y
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DWITH_CONDUCTOR=ON -DUSE_CUDA=OFF -DBUILD_UNIT_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
+      - name: Build conductor_test
+        run: ninja -C build conductor_test
+      - name: The new tests
+        run: |
+          set +e
+          t=$(find build -name conductor_test -type f -perm -u+x | head -1); echo "binary: $t"
+          $t --gtest_filter='*FailedClientStartCreatesNoState*:*DiscardUnusedContextKeepsContextWithRegisteredEngine*:*DiscardUnusedContextKeepsGroupedSharedEntries*:*FailedStoreStartCreatesNoState*' 2>&1 | grep -v '^[IW][0-9]' | tail -40
+          echo "new-tests exit=${PIPESTATUS[0]}"
+      - name: The e2e test that failed once, with full output
+        run: |
+          set +e
+          t=$(find build -name conductor_test -type f -perm -u+x | head -1)
+          for i in 1 2 3; do $t --gtest_filter='ClientServerE2E.SpecialKVRegistrationEventsAndBothQueryTransports' 2>&1 | grep -vE '^[IW][0-9]' | tail -25; echo "e2e run $i exit=${PIPESTATUS[0]}"; done
+      - name: Whole conductor test binary
+        run: |
+          set +e
+          t=$(find build -name conductor_test -type f -perm -u+x | head -1)
+          $t 2>&1 | grep -E "^\[  (PASSED|FAILED)|tests ran|FAILED TEST" | tail -30
+          echo "all exit=${PIPESTATUS[0]}"
